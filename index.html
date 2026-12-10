@@ -35,9 +35,27 @@ button{border:0;border-radius:9px;padding:9px 12px;background:var(--blue);color:
 .snow-style-control button{border:1px solid #c9d2dc;border-radius:8px;padding:7px 10px;background:#fff;color:#243b53;font:650 12px/1.3 system-ui,sans-serif;box-shadow:0 2px 6px #102a4326}
 .snow-style-control button[aria-pressed=true]{background:#e8f1fb;border-color:#86b7df;color:#174e78}
 .snow-style-control button:focus-visible{outline:2px solid #1261a0;outline-offset:2px}
+
+.snow-view-control{display:flex;gap:2px;padding:3px;border:1px solid #c9d2dc;border-radius:9px;background:#fff;box-shadow:0 2px 6px #102a4326}
+.snow-view-control button{border:0;border-radius:6px;padding:7px 10px;background:#fff;color:#243b53;font:650 12px/1.3 system-ui,sans-serif}
+.snow-view-control button[aria-pressed=true]{background:#e8f1fb;color:#174e78}
+.snow-view-control button:focus-visible{outline:2px solid #1261a0;outline-offset:1px}
+#map[data-view=satellite] .snow-style-control{display:none}
+#map .leaflet-control-attribution{max-width:min(96vw,520px)}
+@media(max-width:850px){#mapNotice{top:105px!important;width:max-content;max-width:90%;text-align:center}}
+@media(max-width:850px){
+  main{display:flex;flex-direction:column;height:auto;min-height:0}
+  aside{flex:0 0 auto;min-height:0;border-right:0}
+  .paneltop{flex:0 0 auto}
+  .results{flex:0 0 auto;height:auto;max-height:300px;max-height:clamp(220px,36svh,340px);overflow-y:auto;overscroll-behavior-y:contain;border-bottom:1px solid var(--line)}
+  #map{height:55vh;height:55svh;min-height:360px;flex:0 0 auto}
+  .searchrow input,.filters select{font-size:16px}
+  .filters select{padding-inline:8px}
+  #detail{position:fixed;top:auto;bottom:calc(10px + env(safe-area-inset-bottom,0px));right:10px;width:calc(100% - 20px);max-height:50vh;max-height:50dvh}
+}
 </style></head>
 <body>
-<header><div class="brand">SOFIA SNOW MAP <small>ЗИМНО ПОЧИСТВАНЕ · 2026/2027</small></div><div class="tag">Официални оперативни планове · Beta 6 · OSM</div></header>
+<header><div class="brand">SOFIA SNOW MAP <small>ЗИМНО ПОЧИСТВАНЕ · 2026/2027</small></div><div class="tag">Официални оперативни планове · Beta 7</div></header>
 <main>
 <aside>
  <div class="paneltop">
@@ -75,8 +93,15 @@ function mapNotice(message){
   notice.textContent=message;
   notice.style.display=message?'block':'none';
 }
-let activeBasemap=null;
+let activeBasemap=null, activeSatellite=null, viewMode='map', satelliteRetryMessage='', satelliteRetryTimer;
+const mapRoot=map.getContainer();
+mapRoot.dataset.view='map';
+function streetNotice(){
+  if(satelliteRetryMessage){mapNotice(satelliteRetryMessage);return;}
+  mapNotice(!isWebPage?'За класическия OpenStreetMap отвори сайта през HTTP, вместо директно от файла.':'');
+}
 function setBasemap(index){
+  if(viewMode!=='map') return;
   const source=providers[index];
   if(!source){
     mapNotice('Не успях да заредя фоновата карта. Данните и търсенето са достъпни.');
@@ -107,7 +132,7 @@ function setBasemap(index){
     loaded++;
     if(loaded===1){
       document.getElementById('map').dataset.basemap=source.name;
-      mapNotice(!isWebPage?'За класическия OpenStreetMap отвори сайта през HTTP, вместо директно от файла.':'');
+      streetNotice();
     }
   });
   layer.on('tileerror',()=>{failed++;});
@@ -136,6 +161,85 @@ const StyleSwitch=L.Control.extend({
   }
 });
 new StyleSwitch().addTo(map);
+
+const satelliteTiles='https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2025_3857/default/g/{z}/{y}/{x}.jpg';
+const satelliteCredit='<a href="https://cloudless.eox.at">EOxCloudless</a> by <a href="https://eox.at">EOX IT Services GmbH</a> (Contains modified Copernicus Sentinel data 2025) · <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>';
+const modeButtons={};
+function useMapView(next){
+  if(viewMode===next) return;
+  viewMode=next;
+  mapRoot.dataset.view=next;
+  delete mapRoot.dataset.basemap;
+  Object.entries(modeButtons).forEach(([name,button])=>button.setAttribute('aria-pressed',String(name===next)));
+  if(next==='map'){
+    if(activeSatellite) map.removeLayer(activeSatellite);
+    activeSatellite=null;
+    streetNotice();
+    setBasemap(isWebPage?0:1);
+    return;
+  }
+  clearTimeout(satelliteRetryTimer);
+  satelliteRetryMessage='';
+  if(activeBasemap) map.removeLayer(activeBasemap);
+  activeBasemap=null;
+  mapNotice('Зареждам сателитния изглед…');
+  const layer=L.tileLayer(satelliteTiles,{
+    maxNativeZoom:14,maxZoom:19,className:'snow-satellite',
+    attribution:satelliteCredit
+  });
+  activeSatellite=layer;
+  let loaded=0, failed=0, timeout, switching=false;
+  const returnToStreet=()=>{
+    if(switching || activeSatellite!==layer || viewMode!=='satellite') return;
+    switching=true;
+    clearTimeout(timeout);
+    setTimeout(()=>{
+      if(activeSatellite!==layer || viewMode!=='satellite') return;
+      satelliteRetryMessage='Сателитният фон не се зареди. Връщам стандартната карта.';
+      useMapView('map');
+      satelliteRetryTimer=setTimeout(()=>{
+        satelliteRetryMessage='';
+        if(viewMode==='map' && mapRoot.dataset.basemap) streetNotice();
+      },6500);
+    },0);
+  };
+  layer.on('loading',()=>{
+    loaded=0;failed=0;
+    clearTimeout(timeout);
+    timeout=setTimeout(()=>{if(!loaded) returnToStreet();},15000);
+  });
+  layer.on('tileload',()=>{
+    if(switching || activeSatellite!==layer || viewMode!=='satellite') return;
+    if(++loaded===1){mapRoot.dataset.basemap='EOxCloudless';mapNotice('');}
+  });
+  layer.on('tileerror',()=>{failed++;});
+  layer.on('load',()=>{
+    clearTimeout(timeout);
+    if(!loaded && failed) returnToStreet();
+  });
+  layer.on('remove',()=>{switching=true;clearTimeout(timeout);});
+  layer.addTo(map);
+}
+const ViewSwitch=L.Control.extend({
+  options:{position:'topleft'},
+  onAdd(){
+    const node=L.DomUtil.create('div','snow-view-control');
+    node.setAttribute('role','group');
+    node.setAttribute('aria-label','Изглед на картата');
+    for(const [name,label] of [['map','Карта'],['satellite','Сателит']]){
+      const button=L.DomUtil.create('button','',node);
+      button.type='button';
+      button.textContent=label;
+      button.setAttribute('aria-pressed',String(viewMode===name));
+      button.addEventListener('click',()=>useMapView(name));
+      modeButtons[name]=button;
+    }
+    L.DomEvent.disableClickPropagation(node);
+    L.DomEvent.disableScrollPropagation(node);
+    return node;
+  }
+});
+new ViewSwitch().addTo(map);
 setBasemap(isWebPage?0:1);
 
 let all=[],contractors={},currentLayer=null,marker=null;
